@@ -2,154 +2,184 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>双人联机五子棋</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>联机五子棋</title>
 <style>
-*{box-sizing:border-box}
-body{font-family:system-ui;max-width:480px;margin:16px auto;padding:0 12px}
-#board{border:2px solid #333;background:#f7d899;display:grid;grid-template-columns:repeat(15,1fr);gap:0}
-.cell{aspect-ratio:1/1;border:1px solid #c9a464;position:relative;cursor:pointer}
-.cell::after{content:'';position:absolute;width:82%;height:82%;border-radius:50%;top:9%;left:9%}
+*{margin:0;padding:0;box-sizing:border-box;font-family:system-ui,sans-serif}
+body{background:#f4f4f4;padding:16px;text-align:center}
+.container{max-width:420px;margin:0 auto}
+.panel{background:#fff;padding:12px;border-radius:12px;margin-bottom:12px;box-shadow:0 2px 8px #00000015}
+#boardWrap{width:100%;background:#e6c280;border:2px solid #8b5a2b;border-radius:8px;overflow:hidden}
+#board{display:grid;grid-template-columns:repeat(15,1fr);gap:0}
+.cell{aspect-ratio:1/1;border:1px solid #c29958;position:relative}
+.cell::after{content:"";position:absolute;width:82%;height:82%;border-radius:50%;top:9%;left:9%}
 .black::after{background:#111}
-.white::after{background:#fff;border:1px solid #888}
-.info{margin:12px 0;line-height:1.6}
-button{padding:8px 12px;margin:4px;cursor:pointer}
-input{padding:8px;width:70%}
+.white::after{background:#fff;border:1px solid #999}
+button{padding:10px 14px;border:none;border-radius:8px;background:#2277dd;color:#fff;font-size:15px;margin:4px;cursor:pointer}
+button:disabled{background:#aaa;cursor:not-allowed}
+input{padding:10px;width:160px;border:1px solid #ccc;border-radius:8px;font-size:15px}
+.msg{margin:8px 0;color:#333;font-weight:500}
 </style>
 </head>
 <body>
-<div class="info">
-  <div>房间名：<input id="room" placeholder="输入同一个房间名"><button onclick="joinRoom()">加入房间</button></div>
-  <div id="status">等待加入房间</div>
-  <div id="turnInfo"></div>
-  <button onclick="resetGame()">重新开局</button>
+<div class="container">
+  <div class="panel">
+    <div class="msg" id="msg">准备开始</div>
+    <div id="ctrl">
+      <button onclick="createRoom()">创建房间（黑棋先手）</button>
+      <br>
+      <input id="roomId" placeholder="输入房间号">
+      <button onclick="joinRoom()">加入房间</button>
+    </div>
+    <div id="shareBox" style="display:none;margin-top:8px">
+      <input id="shareLink" readonly>
+      <button onclick="copyLink()">复制邀请</button>
+    </div>
+    <div style="margin-top:6px">
+      <button id="restartBtn" onclick="restartGame()" disabled>再来一局</button>
+    </div>
+  </div>
+  <div id="boardWrap">
+    <div id="board"></div>
+  </div>
 </div>
-<div id="board"></div>
 
 <script type="module">
 import {joinRoom} from 'https://esm.sh/trystero@0.27.0'
-
 const size = 15
 let board = Array(size).fill().map(()=>Array(size).fill(0))
 let turn = 1
-let myRole = 0
+let mySide = 0
 let gameOver = false
-let remoteAction = null
-let opponentConnected = false
-const appId = 'gomoku-friend-vs'
+let peerReady = false
+let gameChannel = null
+const appId = "gomoku-online-2026"
+let currentRoom = ""
 
 function render(){
-  const el = document.getElementById('board')
-  el.innerHTML = ''
+  const b = document.getElementById("board")
+  b.innerHTML = ""
   for(let r=0;r<size;r++){
     for(let c=0;c<size;c++){
-      const cell = document.createElement('div')
-      cell.className = 'cell'
-      if(board[r][c]===1) cell.classList.add('black')
-      if(board[r][c]===2) cell.classList.add('white')
-      cell.dataset.r = r
-      cell.dataset.c = c
-      cell.onclick = ()=>clickCell(r,c)
-      el.appendChild(cell)
+      const d = document.createElement("div")
+      d.className = "cell"
+      if(board[r][c]===1) d.classList.add("black")
+      if(board[r][c]===2) d.classList.add("white")
+      d.onclick = ()=>click(r,c)
+      b.appendChild(d)
     }
   }
-  let statusText = ''
+  updateStatus()
+}
+
+function updateStatus(){
+  const el = document.getElementById("msg")
   if(gameOver){
-    statusText = `对局结束，${turn===1?'白棋':'黑棋'}获胜！`
-  }else if(!opponentConnected){
-    statusText = '等待对手接入，暂时不能下棋'
+    el.innerText = turn===1 ? "白棋获胜！" : "黑棋获胜！"
+  }else if(!peerReady){
+    el.innerText = "等待对手加入"
   }else{
-    statusText = `轮到：${turn===1?'黑棋':'白棋'}｜你是：${myRole===1?'黑棋':'白棋'}`
+    el.innerText = `你是${mySide===1?"黑棋":"白棋"}，轮到${turn===1?"黑棋":"白棋"}`
   }
-  document.getElementById('status').innerText = statusText
+  document.getElementById("restartBtn").disabled = !peerReady
 }
 
-function clickCell(r,c){
-  if(gameOver) return
-  if(!opponentConnected) return
-  if(board[r][c]!==0) return
-  if(myRole !== turn) return
-  put(r,c,turn)
-}
-
-function put(r,c,who){
-  board[r][c] = who
-  if(checkWin(r,c,who)){
+function click(r,c){
+  if(!peerReady || gameOver || board[r][c]!==0 || mySide!==turn) return
+  board[r][c] = turn
+  if(checkWin(r,c,turn)){
     gameOver = true
   }else{
-    turn = who === 1 ? 2 : 1
+    turn = turn===1 ? 2 : 1
   }
   render()
-  remoteAction.send({r,c,who,gameOver,turn})
+  gameChannel.send({board,turn,gameOver})
 }
 
 function checkWin(r,c,who){
-  const dirs = [[1,0],[0,1],[1,1],[1,-1]]
-  for(const [dr,dc] of dirs){
+  const dir = [[1,0],[0,1],[1,1],[1,-1]]
+  for(let [dr,dc] of dir){
     let cnt = 1
-    for(let d of [-1,1]){
-      let nr = r + dr * d, nc = c + dc * d
-      while(nr>=0 && nr<size && nc>=0 && nc<size && board[nr][nc] === who){
-        cnt++
-        nr += dr * d
-        nc += dc * d
+    for(let sign of [-1,1]){
+      let nr=r+dr*sign, nc=c+dc*sign
+      while(nr>=0&&nr<size&&nc>=0&&nc<size&&board[nr][nc]===who){
+        cnt++; nr += dr*sign; nc += dc*sign
       }
     }
-    if(cnt >= 5) return true
+    if(cnt>=5) return true
   }
   return false
 }
 
-function resetGame(){
+function restartGame(){
   board = Array(size).fill().map(()=>Array(size).fill(0))
   turn = 1
   gameOver = false
   render()
-  remoteAction?.send({reset:true})
+  gameChannel?.send({board,turn,gameOver})
+}
+
+function randomRoomId(){
+  return Math.random().toString(36).slice(2,7)
+}
+
+function getUrlRoom(){
+  const p = new URLSearchParams(location.search)
+  return p.get("room") || ""
+}
+
+async function createRoom(){
+  const rid = randomRoomId()
+  document.getElementById("roomId").value = rid
+  currentRoom = rid
+  mySide = 1
+  await connectRoom(rid)
+  showShare(rid)
 }
 
 async function joinRoom(){
-  const name = document.getElementById('room').value.trim()
-  if(!name) return alert('请填写房间名')
-  const room = joinRoom({appId, maxUsers:2}, name)
-  remoteAction = room.makeAction('game')
+  const rid = document.getElementById("roomId").value.trim()
+  if(!rid) return alert("输入房间号")
+  currentRoom = rid
+  mySide = 2
+  await connectRoom(rid)
+}
 
-  const self = await room.getSelf()
-  const peers = room.getPeers()
-  const peerList = Object.keys(peers)
-
-  // 分配角色：先进房间=黑
-  if(peerList.length === 0){
-    myRole = 1
-  }else{
-    myRole = 2
-    opponentConnected = true
-  }
-
-  room.onUserJoin(()=>{
-    opponentConnected = true
-    render()
-  })
-  room.onUserLeave(()=>{
-    opponentConnected = false
-    gameOver = false
-    render()
-  })
-
-  remoteAction.onMessage((msg)=>{
-    if(msg.reset){
-      board = Array(size).fill().map(()=>Array(size).fill(0))
-      turn = 1
-      gameOver = false
-    }else{
-      board[msg.r][msg.c] = msg.who
-      turn = msg.turn
-      gameOver = msg.gameOver
-    }
+async function connectRoom(rid){
+  const room = joinRoom({appId,maxUsers:2}, rid)
+  gameChannel = room.makeAction("game")
+  peerReady = false
+  room.onUserJoin(()=>{ peerReady = true; render() })
+  room.onUserLeave(()=>{ peerReady = false; gameOver = false; render() })
+  gameChannel.onMessage((data)=>{
+    board = data.board
+    turn = data.turn
+    gameOver = data.gameOver
     render()
   })
   render()
 }
+
+function showShare(rid){
+  const link = location.origin + location.pathname + "?room=" + rid
+  document.getElementById("shareLink").value = link
+  document.getElementById("shareBox").style.display = "block"
+}
+
+function copyLink(){
+  const v = document.getElementById("shareLink").value
+  navigator.clipboard.writeText(v)
+  alert("已复制邀请链接")
+}
+
+// 自动从网址参数进房间
+const autoRoom = getUrlRoom()
+if(autoRoom){
+  document.getElementById("roomId").value = autoRoom
+  mySide = 2
+  connectRoom(autoRoom)
+}
+
 render()
 </script>
 </body>
