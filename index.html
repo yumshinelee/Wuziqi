@@ -3,12 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>联机五子棋</title>
+<title>双人联机五子棋</title>
 <style>
 *{box-sizing:border-box}
 body{font-family:system-ui;max-width:480px;margin:16px auto;padding:0 12px}
 #board{border:2px solid #333;background:#f7d899;display:grid;grid-template-columns:repeat(15,1fr);gap:0}
-.cell{aspect-ratio:1/1;border:1px solid #c9a464;position:relative}
+.cell{aspect-ratio:1/1;border:1px solid #c9a464;position:relative;cursor:pointer}
 .cell::after{content:'';position:absolute;width:82%;height:82%;border-radius:50%;top:9%;left:9%}
 .black::after{background:#111}
 .white::after{background:#fff;border:1px solid #888}
@@ -19,23 +19,24 @@ input{padding:8px;width:70%}
 </head>
 <body>
 <div class="info">
-  <div>房间：<input id="room" placeholder="输入房间名"><button onclick="joinRoom()">加入房间</button></div>
-  <div id="status">等待连接...</div>
+  <div>房间名：<input id="room" placeholder="输入同一个房间名"><button onclick="joinRoom()">加入房间</button></div>
+  <div id="status">等待加入房间</div>
   <div id="turnInfo"></div>
   <button onclick="resetGame()">重新开局</button>
 </div>
 <div id="board"></div>
 
 <script type="module">
-import {joinRoom} from 'https://esm.sh/trystero@0.18.0'
+import {joinRoom} from 'https://esm.sh/trystero@0.27.0'
 
 const size = 15
 let board = Array(size).fill().map(()=>Array(size).fill(0))
-let turn = 1 //1黑，2白
-let myRole = 0 //0未分配，1黑，2白
-let remotePut = null
-let connected = false
-const appId = 'gomoku-simple-static'
+let turn = 1
+let myRole = 0
+let gameOver = false
+let remoteAction = null
+let opponentConnected = false
+const appId = 'gomoku-friend-vs'
 
 function render(){
   const el = document.getElementById('board')
@@ -52,24 +53,34 @@ function render(){
       el.appendChild(cell)
     }
   }
-  document.getElementById('turnInfo').innerText = connected ? `当前：${turn===1?'黑棋':'白棋'}，你是：${myRole===1?'黑棋':myRole===2?'白棋':'未分配'}` : '等待对方接入'
+  let statusText = ''
+  if(gameOver){
+    statusText = `对局结束，${turn===1?'白棋':'黑棋'}获胜！`
+  }else if(!opponentConnected){
+    statusText = '等待对手接入，暂时不能下棋'
+  }else{
+    statusText = `轮到：${turn===1?'黑棋':'白棋'}｜你是：${myRole===1?'黑棋':'白棋'}`
+  }
+  document.getElementById('status').innerText = statusText
 }
 
 function clickCell(r,c){
-  if(!connected) return alert('还没连上对手！')
+  if(gameOver) return
+  if(!opponentConnected) return
   if(board[r][c]!==0) return
-  if(myRole !== turn) return alert('还没轮到你')
+  if(myRole !== turn) return
   put(r,c,turn)
 }
 
 function put(r,c,who){
   board[r][c] = who
   if(checkWin(r,c,who)){
-    document.getElementById('status').innerText = `${who===1?'黑棋':'白棋'}获胜！`
+    gameOver = true
+  }else{
+    turn = who === 1 ? 2 : 1
   }
-  turn = who===1 ? 2 : 1
   render()
-  remotePut?.send({r,c,who})
+  remoteAction.send({r,c,who,gameOver,turn})
 }
 
 function checkWin(r,c,who){
@@ -77,10 +88,14 @@ function checkWin(r,c,who){
   for(const [dr,dc] of dirs){
     let cnt = 1
     for(let d of [-1,1]){
-      let nr = r+dr*d, nc = c+dc*d
-      while(nr>=0&&nr<size&&nc>=0&&nc<size&&board[nr][nc]===who){ cnt++; nr += dr*d; nc += dc*d }
+      let nr = r + dr * d, nc = c + dc * d
+      while(nr>=0 && nr<size && nc>=0 && nc<size && board[nr][nc] === who){
+        cnt++
+        nr += dr * d
+        nc += dc * d
+      }
     }
-    if(cnt>=5) return true
+    if(cnt >= 5) return true
   }
   return false
 }
@@ -88,39 +103,51 @@ function checkWin(r,c,who){
 function resetGame(){
   board = Array(size).fill().map(()=>Array(size).fill(0))
   turn = 1
+  gameOver = false
   render()
-  remotePut?.send({reset:true})
+  remoteAction?.send({reset:true})
 }
 
 async function joinRoom(){
   const name = document.getElementById('room').value.trim()
-  if(!name) return alert('填房间名')
-  const room = joinRoom({appId}, name)
-  remotePut = room.makeAction('put')
-  let peerCount = 0
+  if(!name) return alert('请填写房间名')
+  const room = joinRoom({appId, maxUsers:2}, name)
+  remoteAction = room.makeAction('game')
+
+  const self = await room.getSelf()
+  const peers = room.getPeers()
+  const peerList = Object.keys(peers)
+
+  // 分配角色：先进房间=黑
+  if(peerList.length === 0){
+    myRole = 1
+  }else{
+    myRole = 2
+    opponentConnected = true
+  }
+
   room.onUserJoin(()=>{
-    peerCount++
-    if(peerCount === 1){
-      myRole = 1 //第一个进房间=黑棋房主
-      connected = true
-      document.getElementById('status').innerText = '对手已加入，对局开始！'
-      render()
-    }
-  })
-  room.onUserLeave(()=>{
-    connected = false
-    document.getElementById('status').innerText = '对手离线'
-  })
-  remotePut.onMessage((msg)=>{
-    if(msg.reset){ resetGame(); return }
-    board[msg.r][msg.c] = msg.who
-    turn = msg.who===1 ? 2 : 1
+    opponentConnected = true
     render()
   })
-  //第二个加入的自动白棋
-  const peers = await room.getPeers()
-  if(peers.length > 0) myRole = 2
-  if(peers.length >= 1) connected = true
+  room.onUserLeave(()=>{
+    opponentConnected = false
+    gameOver = false
+    render()
+  })
+
+  remoteAction.onMessage((msg)=>{
+    if(msg.reset){
+      board = Array(size).fill().map(()=>Array(size).fill(0))
+      turn = 1
+      gameOver = false
+    }else{
+      board[msg.r][msg.c] = msg.who
+      turn = msg.turn
+      gameOver = msg.gameOver
+    }
+    render()
+  })
   render()
 }
 render()
